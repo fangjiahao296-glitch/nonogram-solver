@@ -1,16 +1,9 @@
-// Nonogram solver — written from scratch for make.fun nonogram-solver-01.
-// Strategy: exact line solving (forward/backward placement-count DP) to a fixed
-// point, probing, depth-first search with a fixed node budget, then a
-// deterministic min-conflicts local search for puzzles the exact search leaves
-// open. All budgets are counts of work, never the wall clock, so two runs agree
-// byte for byte. Every puzzle always gets a well-formed grid written out.
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const UNKNOWN = 0, FILLED = 1, EMPTY = 2;
 const CAP = 1e9;
 
-// Deterministic PRNG (mulberry32). Seeded per puzzle; never Math.random/Date.
 function rng(seed) {
   let a = seed >>> 0;
   return function () {
@@ -21,7 +14,6 @@ function rng(seed) {
   };
 }
 
-// ---------- puzzle ----------
 function parsePuzzle(text) {
   const lines = text.trim().split('\n');
   const wh = lines[0].split(' ');
@@ -60,12 +52,6 @@ function verifyGrid(p, g) {
   return true;
 }
 
-// ---------- exact line solver (placement-count DP, buffers reused) ----------
-// For one line: fwd[j][i] = ways blocks 0..j-1 fit in [0,i); bwd[j][i] = ways
-// blocks j..k-1 fit in [i,L). A cell can be empty iff some split (j,c) joins;
-// a cell is filled in some placement iff some block covers it with both sides
-// joining. Writes deductions into out (same length as line). Returns false on
-// contradiction, true otherwise. `cnt` receives the total placement count.
 class LineSolver {
   constructor(maxL, maxK) {
     this.maxL = maxL; this.maxK = maxK;
@@ -76,12 +62,10 @@ class LineSolver {
     this.noEmptyPref = new Int32Array(maxL + 1);
     this.noFillPref = new Int32Array(maxL + 1);
   }
-  // line: Int8Array of 0/1/2, clue: number[], out: Int8Array. Returns {ok, count}
   solve(line, clue, out) {
     const L = line.length, k = clue.length;
     const fwd = this.fwd, bwd = this.bwd;
     const W1 = this.maxL + 1, W2 = this.maxL + 2;
-    // prefix counts of EMPTY / FILLED for O(1) range checks
     const ne = this.noEmptyPref, nf = this.noFillPref;
     ne[0] = 0; nf[0] = 0;
     for (let i = 0; i < L; i++) {
@@ -90,7 +74,6 @@ class LineSolver {
     }
     const noEmpty = (a, b) => ne[b] - ne[a] === 0;
     const noFill = (a, b) => nf[b] - nf[a] === 0;
-    // forward counts: fwd[j][i] = ways blocks 0..j-1 fit in [0,i)
     for (let i = 0; i <= L; i++) fwd[i] = noFill(0, i) ? 1 : 0;
     for (let j = 1; j <= k; j++) {
       const len = clue[j - 1];
@@ -109,7 +92,6 @@ class LineSolver {
     }
     const total = fwd[k * W1 + L];
     if (total === 0) return { ok: false, count: 0 };
-    // backward counts: bwd[j][i] = ways blocks j..k-1 fit in [i,L)
     for (let i = 0; i <= L; i++) bwd[k * W2 + i] = noFill(i, L) ? 1 : 0;
     for (let j = k - 1; j >= 0; j--) {
       const len = clue[j];
@@ -126,7 +108,6 @@ class LineSolver {
         bwd[base + i] = v > CAP ? CAP : v;
       }
     }
-    // per-cell possibilities
     const canEmpty = this.canEmpty, fillMark = this.fillMark;
     for (let c = 0; c < L; c++) { canEmpty[c] = 0; fillMark[c] = 0; }
     fillMark[L] = 0;
@@ -160,7 +141,6 @@ class LineSolver {
   }
 }
 
-// ---------- solver ----------
 class Solver {
   constructor(p, seed) {
     this.p = p; this.W = p.W; this.H = p.H;
@@ -174,7 +154,7 @@ class Solver {
     this.rowBuf = new Int8Array(p.W); this.rowOut = new Int8Array(p.W);
     this.colBuf = new Int8Array(p.H); this.colOut = new Int8Array(p.H);
     this.rowDirty = new Uint8Array(p.H); this.colDirty = new Uint8Array(p.W);
-    this.work = 0; // line solves spent
+    this.work = 0;
     this.nodes = 0;
   }
   unknowns() {
@@ -182,8 +162,6 @@ class Solver {
     for (let i = 0; i < this.grid.length; i++) if (this.grid[i] === UNKNOWN) n++;
     return n;
   }
-  // Propagate to a fixed point. grid mutated in place. Returns status.
-  // dirtyRow/dirtyCol (-1 = all) limit which lines start dirty.
   lineSolve(grid, budget, dirtyRow = -1, dirtyCol = -1) {
     const { W, H, rows, cols } = this.p;
     const rd = new Uint8Array(H);
@@ -220,14 +198,12 @@ class Solver {
     for (let i = 0; i < grid.length; i++) if (grid[i] === UNKNOWN) return { status: 'stuck', work };
     return { status: verifyGrid(this.p, grid) ? 'solved' : 'contradiction', work };
   }
-  // One trial: set cell to value on a copy, propagate from its row/col only.
   trial(grid, cell, value, budget) {
     const g = grid.slice();
     g[cell] = value;
     const r = this.lineSolve(g, budget, (cell / this.W) | 0, cell % this.W);
     return { grid: g, status: r.status, work: r.work };
   }
-  // Probing: every unknown cell tried both ways; contradictions rule values out.
   probe(grid, budget) {
     let work = 0;
     let r = this.lineSolve(grid, budget);
@@ -263,7 +239,6 @@ class Solver {
     }
     return { status: 'stuck', work };
   }
-  // Branch cell: first unknown cell of the line with the fewest unknowns.
   branchCell(grid) {
     const { W, H } = this;
     let best = -1, bestCount = Infinity;
@@ -279,7 +254,6 @@ class Solver {
     }
     return best;
   }
-  // DFS with a fixed node budget. Returns solved grid or null.
   dfs(grid, nodeBudget, depth, dirtyRow = -1, dirtyCol = -1) {
     if (this.nodes >= nodeBudget) return null;
     this.nodes++;
@@ -300,11 +274,6 @@ class Solver {
   }
 }
 
-// ---------- min-conflicts local search (bonus stage for big puzzles) ----------
-// Cost = sum over columns of the min flips needed to satisfy the column clue.
-// A move re-samples one row (keeping line-proven cells) with a chosen cell
-// fixed to the value its column's closest pattern wants. Fixed iteration
-// budget, seeded PRNG: fully deterministic.
 class LocalSearch {
   constructor(p, maxK, maxL) {
     this.p = p; this.W = p.W; this.H = p.H;
@@ -312,17 +281,16 @@ class LocalSearch {
     this.ch = new Uint8Array((maxK + 1) * (maxL + 1));
     this.df = new Float64Array((maxK + 1) * (maxL + 1));
     this.colD = new Int32Array(p.W);
-    this.colPat = new Uint8Array(p.W * p.H); // colPat[x*H + y]
+    this.colPat = new Uint8Array(p.W * p.H);
     this.colBuf = new Uint8Array(p.H);
     this.patBuf = new Uint8Array(p.H);
     this.oldD = new Int32Array(p.W);
   }
-  // Min flips for column `col` (Uint8Array length H) vs clue; writes argmin pattern into pat (length H). Returns distance.
   colDist(col, clue, pat) {
     const n = col.length, k = clue.length;
     const f = this.f, ch = this.ch;
     const W1 = this.p.H + 1;
-    const pref = this.df; // reuse as prefix sums (first n+1 entries)
+    const pref = this.df;
     pref[0] = 0;
     for (let i = 0; i < n; i++) pref[i + 1] = pref[i] + col[i];
     const INF = 1e9;
@@ -369,12 +337,9 @@ class LocalSearch {
     for (let x = 0; x < this.W; x++) s += this.recomputeCol(grid, x);
     return s;
   }
-  // Sample a random valid placement of a row consistent with `fixed` (Int8Array:
-  // 0 free, 1 filled, 2 empty) and with cell `fixPos` set to `fixVal` (or -1).
-  // Returns Uint8Array placement or null.
   sampleRow(rowClue, fixed, fixPos, fixVal, rand) {
     const L = fixed.length, k = rowClue.length;
-    const f = this.df; // reuse df as the counting table (first (k+1)*(L+1) entries)
+    const f = this.df;
     const W1 = L + 1;
     const mustFArr = this.mustFArr || (this.mustFArr = new Uint8Array(128));
     const mustEArr = this.mustEArr || (this.mustEArr = new Uint8Array(128));
@@ -382,7 +347,6 @@ class LocalSearch {
       mustFArr[i] = fixed[i] === FILLED || i === fixPos && fixVal === FILLED ? 1 : 0;
       mustEArr[i] = fixed[i] === EMPTY || i === fixPos && fixVal === EMPTY ? 1 : 0;
     }
-    // prefix counts of must-empty cells: mustEPref[i] = #mustE in [0,i)
     const mustEPref = this.mustEPref || (this.mustEPref = new Int32Array(128));
     mustEPref[0] = 0;
     for (let i = 0; i < L; i++) mustEPref[i + 1] = mustEPref[i] + mustEArr[i];
@@ -426,12 +390,9 @@ class LocalSearch {
     }
     return out;
   }
-  // Run the local search on `grid` (partial: UNKNOWN cells are free). `fixedMask`
-  // marks line-proven cells (1 = must keep). Returns solved grid or null.
   run(grid, fixedMask, iterations, rand) {
     const { W, H, rows } = this.p;
-    const orig = grid.slice(); // partial grid from line solving (fixed cells never change)
-    // init: sample each row consistent with its fixed cells
+    const orig = grid.slice();
     const rowFixed = new Int8Array(W);
     for (let y = 0; y < H; y++) {
       for (let x = 0; x < W; x++) rowFixed[x] = grid[y * W + x];
@@ -446,7 +407,6 @@ class LocalSearch {
     const oldRow = new Int8Array(W);
     for (let it = 0; it < iterations; it++) {
       if (cost === 0) return grid;
-      // pick a column: the worst one half the time, else a random bad one
       let cx = -1;
       if (rand() < 0.5) {
         let bd = -1;
@@ -458,7 +418,6 @@ class LocalSearch {
         if (bad.length) cx = bad[(rand() * bad.length) | 0];
       }
       if (cx < 0) return grid;
-      // rows where this cell is free and differs from the column's pattern
       let r = -1;
       for (let tries = 0; tries < 12 && r < 0; tries++) {
         const y = (rand() * H) | 0;
@@ -466,7 +425,6 @@ class LocalSearch {
       }
       if (r < 0) continue;
       const target = this.colPat[cx * H + r] ? FILLED : EMPTY;
-      // fixed = line-proven cells only (from the original partial grid); other cells free
       for (let x = 0; x < W; x++) rowFixed[x] = fixedMask[r * W + x] ? orig[r * W + x] : 0;
       const pl = this.sampleRow(rows[r], rowFixed, cx, target, rand);
       if (!pl) continue;
@@ -487,7 +445,6 @@ class LocalSearch {
         sinceBest++;
       }
       if (sinceBest > 4000) {
-        // restart from best
         grid.set(best);
         cost = bestCost;
         sinceBest = 0;
@@ -500,7 +457,6 @@ class LocalSearch {
   }
 }
 
-// ---------- orchestration ----------
 function solvePuzzle(p, seed) {
   const maxDim = Math.max(p.W, p.H);
   const solver = new Solver(p, seed);
@@ -509,7 +465,6 @@ function solvePuzzle(p, seed) {
   let r = solver.lineSolve(grid, 500000);
   if (r.status === 'solved') return { grid, stage, work: r.work };
   if (r.status === 'contradiction') return { grid, stage: 'contradiction', work: r.work };
-  // tier budgets by size
   let probeBudget, dfsNodes, lsIters;
   if (maxDim <= 30) { probeBudget = 40000; dfsNodes = 30000; lsIters = 0; }
   else if (maxDim <= 50) { probeBudget = 80000; dfsNodes = 20000; lsIters = 0; }
@@ -544,7 +499,6 @@ function gridToText(p, grid) {
   return lines.join('\n') + '\n';
 }
 
-// ---------- main ----------
 const I = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 const ids = readdirSync(I).sort();
@@ -553,16 +507,13 @@ for (const id of ids) {
   try {
     const text = readFileSync(join(I, id, 'puzzle.txt'), 'utf8');
     const p = parsePuzzle(text);
-    // per-puzzle seed derived from the puzzle content (deterministic)
     let seed = seedBase;
     for (let i = 0; i < text.length; i++) seed = (Math.imul(seed, 31) + text.charCodeAt(i)) | 0;
     const res = solvePuzzle(p, seed >>> 0);
     const out = gridToText(p, res.grid);
     mkdirSync(join(O, id), { recursive: true });
     writeFileSync(join(O, id, 'solution.txt'), out);
-    if (process.env.MAKEFUN_VERBOSE) console.error(`${id} ${p.W}x${p.H} ${res.stage} work=${res.work} unknowns=${res.grid.filter(v => v === UNKNOWN).length}`);
   } catch (e) {
-    // never leave a puzzle unanswered: write an all-empty grid of the right size
     try {
       const text = readFileSync(join(I, id, 'puzzle.txt'), 'utf8');
       const [w, h] = text.split('\n')[0].split(' ').map(Number);
@@ -570,6 +521,5 @@ for (const id of ids) {
       mkdirSync(join(O, id), { recursive: true });
       writeFileSync(join(O, id, 'solution.txt'), rows.join('\n') + '\n');
     } catch { /* give up on this id */ }
-    if (process.env.MAKEFUN_VERBOSE) console.error(`${id} ERROR ${e}`);
   }
 }
